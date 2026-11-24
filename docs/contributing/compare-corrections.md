@@ -1,6 +1,6 @@
 # Comparing approaches: corrections log
 
-This is the record of how [Comparing approaches to async state](./compare.md) changed while it was written and reviewed. It is kept apart from the article so that the article reads as a comparison; the article states the current position on every point below. Only corrections that changed a claim or its framing are listed, not wording changes, and not defects of the library that were found while writing and have since been fixed (those are in the [changelist](./changelist.md)).
+This is the record of how [Comparing approaches to async state](../compare.md) changed while it was written and reviewed. It is kept apart from the article so that the article reads as a comparison; the article states the current position on every point below. Only corrections that changed a claim or its framing are listed, not wording changes, and not defects of the library that were found while writing and have since been fixed (those are in the [changelist](../changelist.md)).
 
 The log is grouped by what changed, not by when; the chronological version is in the git history. Each entry carries two tags:
 
@@ -42,7 +42,7 @@ Most corrections in favour of the library are in E and F, and most of those came
 
 - **B1. Interop errors** *(self-review · against)*. "Interop only loses the state information" → a probe showed that through RxJS (`combineLatest([from(stream)])`) the first error event ends the consumer's stream, `firstValueFrom` rejects, and an object observer receives `error` and then further `next` calls.
 - **B2. Errors reported to `ErrorHandler`** *(self-review · against)*. The caveat that `| async` on the stream reports each error event to Angular's `ErrorHandler` moved from the signals chapter into the library's own problems.
-- **B3. Operators in pipes** *(reader review · against)*. Limits documented only in the ADR are now in the comparison: a value dropped inside a pipe leaves the node pending (with the boundary explained), and operator state restarts after an error.
+- **B3. Operators in pipes** *(reader review · against)*. Limits documented only in the ADR are now in the comparison: a value dropped inside a pipe leaves the node pending (with the boundary explained), and operator state restarts after an error. Both are now stated with the placement that avoids them (filter on the input; put a step that can fail in a node before the stateful operators, confirmed by a test), and the infinite-scroll caveat that assumed the restart was dropped.
 
 ## C. Factual errors about a tool
 
@@ -102,13 +102,13 @@ Most corrections in favour of the library are in E and F, and most of those came
 - **G6. Choice of alternatives** *(reader review)*. Explained: a baseline, a built-in option and popular libraries; others are not covered.
 - **G7. SSR, testing, progressive rendering** *(reader review)*. Added: SSR as inherited from RxJS and Angular *(reasoned)*, testing as plain RxJS, progressive rendering as the author's design argument.
 - **G8. Lists** *(reader review)*. Pagination, infinite and virtual scroll and expandable rows, from the author's demo application (read, not run).
-- **G9. Connections removed** *(reader review, author)*. `statefulConnection` raised more questions than it answered and is not a primary feature; it is documented in [QoL](./QoL.md), and the comparison mentions it only as a wiring decision.
+- **G9. Connections removed** *(reader review, author)*. `statefulConnection` raised more questions than it answered and is not a primary feature; it is documented in [QoL](../QoL.md), and the comparison mentions it only as a wiring decision.
 
 ## H. Misreadings caused by missing documentation
 
 Readers misunderstood these because the documentation did not answer them. Each entry says where the answer now is.
 
-- **H1. Saving** *(reader review)*. "A save shows the same pending as a fetch" read as the only way to write → "No write path, by design" gives two ways to save and a CRUD flow; see also [recipes](./recipes.md#putting-update-result-into-stream).
+- **H1. Saving** *(reader review)*. "A save shows the same pending as a fetch" read as the only way to write → "No write path, by design" gives two ways to save and a CRUD flow; see also [recipes](../recipes.md#putting-update-result-into-stream).
 - **H2. What `reload()` needs** *(reader review)*. Read as needing names → the recovery limits open with "plain `reload()` needs no names, no subscription".
 - **H3. User code in the samples** *(reader review)*. The library's helpers seemed counted as given → a list of what is user code in each sample.
 - **H4. Unread errors and reporting** *(reader review, source check)*. The report was called a "warning" and read as the reporting path → it is a `console.error` and a development signal; reporting belongs in `pipeError`; `log` is a tracing hook for a whole subtree.

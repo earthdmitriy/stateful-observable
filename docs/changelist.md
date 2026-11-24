@@ -1,6 +1,41 @@
 # Changelist
 
-All releases of `@rx-evo/stateful-observable`. The readme lists only the latest release.
+All releases of `@rx-evo/stateful-observable`. The readme lists the most recent ones.
+
+## 0.8.1
+
+### Changed
+
+- Less memory per node, with no change to the public API. Measured on Node 24 with 10,000 nodes:
+  - A `statefulObservableFactory` entry is one node instead of a root node wrapped in a second one: about 8.1 KB instead of 12.4 KB per entry (−35%), and about a third less time to create. Applies to `statefulObservableBatchFactory` too.
+  - A root without `cacheKey` no longer creates a result cache it never uses (a `Map` and its functions): about 0.7 KB less per root (−10% for a root that is not subscribed). Factory entries have no `cacheKey` of their own, so they save this as well.
+- The node index of a factory entry is `0` instead of `1` (it shows in logs as `name #0`).
+
+### Fixed
+
+- A repeated `active: true` (a user switched without a logout in between) now starts a new session: it works as `false` followed by `true`. Result caches, kept values of factory entries and derived streams are dropped, and what is subscribed loads again for the new user, also when nobody was subscribed at the switch. Before, it restarted the stream but kept the cached results and the kept values of the previous user. No change in memory per node.
+- `projectMany` with a key repeated in the list subscribes to its entry once and shows it at every position, so a new value of that entry (a streaming loader) reaches all positions at once; before, the list briefly showed the new value next to the old one. Errors and `reload({ path: [i] })` still count positions in the list. Lists without repeated keys are unchanged.
+- `pipeError` with operators: the first operator is typed to receive the error, as documented and as at runtime. It was typed with the value type (with two or more operators on the standalone operator, with any number on a stream), so a mapper that read the error's own shape, such as the per-source error tuple of `combineStatefulObservables`, did not compile, and one written against the value compiled. Code that typed the mapper's input as the value type now fails to compile; type it as the error.
+- An unread error of a factory entry is logged with `console.error` once instead of twice (the inner node and its wrapper both reported it).
+- A stream or factory with `active` that is dropped while nothing is subscribed is collected again. To drop cached data at logout while nothing is subscribed, a root with `cacheKey` and a factory with kept values watch `active`; with the default `refCount: true` that watch kept the dropped stream or factory, with its cached data, reachable from an app-lifetime `active$` until the next logout (about 5 KB per root and 13 KB per factory, measured). The watch now holds them weakly and ends once they are collected; logout still clears what is alive. Streams and factories created at root level were not affected, and `refCount: false` keeps a stream connected as before.
+- `statefulObservableFactory` gets back within `cacheSize` after a burst. Entries are evictable only once they are no longer fresh (one tick after `get`) and have no consumers, and eviction ran only when the next new key was added: after many new keys in one tick (a long list rendered in one pass), or after many entries in use lost their consumers, the cache stayed above `cacheSize` until another new key was requested. The factory now also evicts a tick after an entry stops being fresh and a tick after its last consumer leaves; a consumer that subscribes again in the same tick keeps the entry. Applies to `statefulObservableBatchFactory` too.
+
+### Tests
+
+- Border cases a consumer should know about, one test each: two cached projections of one input tear, a plain `Subject` input does not load again after reactivation, an input that has completed never loads again after reactivation (a cold one does), a combination with an inactive source loads its other sources, a combination's error waits for slow sources, plain RxJS operators stop at the first error (`tests/borderCases.spec.ts`).
+- Type tests for `pipeError`: its operators receive the error, including the per-source error tuple of a combination (`tests/pipeErrorTypes.spec.ts`).
+- Leak checks for the logout watches (`tests/logoutWatchLeaks.spec.ts`); tests run with `--expose-gc` so they can force garbage collection.
+- Factory eviction after a burst of new keys and after entries in use lose their consumers (`tests/factoryBurstEviction.spec.ts`).
+- Operator state across errors: an error inside a pipe resets the stateful operators of that pipe, an error from an upstream node does not (`tests/operatorStateAcrossErrors.spec.ts`).
+- Completing operators (`take`, `takeUntil`) inside `pipeValue` and `pipeError` complete the node's raw stream and everything derived from it, and release the source; `value$`, `error$` and `pending$` are the same object on every read (`tests/completingOperatorsInPipes.spec.ts`).
+
+### Docs
+
+- [Guide for agents](./agents.md): a short entry point for coding agents writing application code with the library.
+- The readme is rewritten around the problems the library solves; the API reference and internals moved to [docs/api.md](./api.md).
+- The recipes and the quality-of-life guide are merged into [docs/recipes/](./recipes/README.md), split by topic: baseline, robustness, request optimization, writes and live data, connection and DTO. `docs/recipes.md` and `docs/QoL.md` remain as pointers to the new places.
+- The package ships `docs/agents.md`, `docs/api.md`, `docs/recipes/` and `docs/border_cases.md`, so agents and editors can read them from `node_modules`; links to documents that are not shipped point to GitHub. The recipes moved from `dist/recipes.md` to `docs/recipes/` in the package.
+- [Border cases](./border_cases.md): behaviour that can surprise a consumer, collected in one place, each case with its test and a workaround where there is one.
 
 ## 0.8.0
 
@@ -61,7 +96,7 @@ All releases of `@rx-evo/stateful-observable`. The readme lists only the latest 
 
 ### Docs and tooling
 
-- New: [Comparing approaches to async state](./compare.md) with its [corrections log](./compare-corrections.md), and [Quality-of-life helpers](./QoL.md).
+- New: [Comparing approaches to async state](./compare.md) with its [corrections log](./contributing/compare-corrections.md), and [Quality-of-life helpers](./QoL.md).
 - ADR: decided entries on the pending state of a connection with a vanilla source and on error events in `subscribe` and interop; a To Be Determined entry on the stale mix after reloading synchronous sources.
 - `npm run build` works again (`tsconfig.build.json` without the project reference).
 

@@ -41,6 +41,31 @@ export const forward = <T, R>(
   complete: () => subscriber.complete(),
 });
 
+/**
+ * Normalizes an `active` source: a `true` that follows a `true` starts another
+ * session (a user switched without a logout in between), so it is emitted as
+ * `false`, then `true`, and everything that drops data on `false` (results,
+ * kept values, factory entries) drops it then too. The previous value is
+ * tracked per subscription, so the `true` a source replays to a new subscriber
+ * is not a repeat. Normalizing twice changes nothing.
+ *
+ * Written by hand rather than with `scan` and `concatMap`: it sits on every
+ * root with `active`, and the operators cost ~2.5 KB per subscribed root.
+ */
+export const separateSessions = (
+  active$: Observable<boolean>,
+): Observable<boolean> =>
+  new Observable<boolean>((subscriber) => {
+    let previous = false;
+    return active$.subscribe(
+      forward(subscriber, (active: boolean) => {
+        if (previous && active) subscriber.next(false);
+        previous = active;
+        subscriber.next(active);
+      }),
+    );
+  });
+
 /** Runs `run` on the first `false` of `active$`, then ends. */
 export const onFirstInactive = (
   active$: Observable<boolean>,
@@ -52,6 +77,49 @@ export const onFirstInactive = (
       take(1),
     )
     .subscribe(run);
+
+// Ends a weak watch whose target was collected (see `onFirstInactiveWeak`).
+const endWhenCollected =
+  typeof FinalizationRegistry === "function"
+    ? new FinalizationRegistry<Subscription>((watch) => watch.unsubscribe())
+    : undefined;
+
+/**
+ * Like `onFirstInactive`, but holds `target` weakly: `run(target)` runs on the
+ * first `false` of `active$` if the target is still alive, and once the target
+ * has been collected the watch ends without running. A watch on an app-lifetime
+ * `active$` then does not keep a dropped stream (its cache, its kept values)
+ * alive until the next logout.
+ *
+ * Nothing created here may close over `target` (a closure would keep it
+ * alive), and `run` should not close over it either: pass a function defined
+ * at module level and let it receive the target.
+ */
+export const onFirstInactiveWeak = <T extends object>(
+  active$: Observable<boolean>,
+  target: T,
+  run: (target: T) => void,
+): Subscription =>
+  typeof WeakRef === "function"
+    ? watchWeakly(active$, new WeakRef(target), run, target)
+    : onFirstInactive(active$, () => run(target));
+
+const watchWeakly = <T extends object>(
+  active$: Observable<boolean>,
+  ref: WeakRef<T>,
+  run: (target: T) => void,
+  target: T,
+): Subscription => {
+  const watch = onFirstInactive(active$, () => {
+    const alive = ref.deref();
+    if (alive) run(alive);
+  });
+  if (!watch.closed) {
+    endWhenCollected?.register(target, watch, watch);
+    watch.add(() => endWhenCollected?.unregister(watch));
+  }
+  return watch;
+};
 
 /**
  * Subscribes to `source` and emits a loading sentinel only if nothing arrived

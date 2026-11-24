@@ -359,7 +359,7 @@ In this library *pending* means *pending changes*: a change was started and has 
 
 ### Decision:
 - A vanilla source gets a loading event only together with each value; until then the connection keeps its previous state. A spinner bound to `pending$` does not show while a vanilla request waits.
-- No configuration option. Documented in [QoL](./QoL.md), "Connection", with the alternative: a stateful source brings its own pending state, for example `connect(statefulObservable({ loader: () => source$ }))`.
+- No configuration option. Documented in [Connection and DTO](./recipes/05_connection_and_dto.md#connection-statefulconnection), with the alternative: a stateful source brings its own pending state, for example `connect(statefulObservable({ loader: () => source$ }))`.
 
 ## Error events in `subscribe` and interop
 
@@ -417,6 +417,13 @@ In vanilla RxJS an error thrown in an operator ends the stream. To keep a statef
 
 Four strategies were prototyped and run against the same requirements: per event (the 0.4.0 behaviour), one pipeline for the whole stream, a pipeline rebuilt on error, and a pipeline rebuilt on error with a gate. Only the last one met all of them.
 
+Also considered, later and not prototyped: catching errors after each operator, so that `pipeValue(switchMap(request), scan(accumulate))` keeps the `scan` state when the request fails (each operator its own isolated pipeline, as if every operator were its own `pipeValue`). Declined:
+- **An error can be a valid state for the consumer's own operators.** `pipeValue(switchMap(request), catchError(() => of(fallback)))` or a `retry` after the request handles the error inside the pipe, as in plain RxJS. With an error caught after each operator, the request's error would become an error event, which `pipeValue` passes by, so the `catchError` would silently never apply *(reasoned)*.
+- **Operators are opaque functions.** The pipeline cannot tell a `scan` from a `catchError`, so isolation cannot be applied only where it helps.
+- **Memory.** One isolated pipeline per operator instead of per call: a feed, subscriptions and closures for each operator.
+
+The rule stays visible instead: put a step that can fail in its own node before stateful operators (see "Costs" below and [border cases](./border_cases.md#an-error-inside-a-pipe-resets-that-pipes-stateful-operators)).
+
 Decision: each node gets one long-lived operator pipeline, fed through a Subject.
 - Stateful operators work as in plain RxJS, and the operator decides about concurrency (`switchMap` switches, `mergeMap` runs every value).
 - An error inside the pipeline becomes an error event, and only the pipeline is rebuilt. The Subject does not replay, so the failing event is not fed again; operator state restarts after the error.
@@ -427,8 +434,9 @@ Decision: each node gets one long-lived operator pipeline, fed through a Subject
 
 Costs:
 - A value dropped inside a pipe leaves the node pending. Validation and deduplication that should start nothing belong on the input.
+- An error inside a pipe resets that pipe's stateful operators (`scan`, `distinctUntilChanged`). An error from an upstream node arrives as an error event and passes the operators of the next node by, so put a step that can fail (a request) in its own node before stateful operators (`tests/operatorStateAcrossErrors.spec.ts`).
 - Work started for an outdated value keeps running until the operator itself cancels it (the next value for `switchMap`); only its result is dropped *(reasoned)*.
-- An operator that completes the pipeline (`takeUntil`, `takeUntilDestroyed`, `take`, `first`) completes the node's subscribers and releases its source, as in plain RxJS. The per-event pipes of 0.4.0 to 0.6.0 never completed anything this way, so `stream.pipe(takeUntilDestroyed()).subscribe(...)` without an unsubscribe kept the node subscribed to its source after destroy (a leak, covered by `tests/pipeLifetime.spec.ts`).
+- An operator that completes the pipeline (`takeUntil`, `takeUntilDestroyed`, `take`, `first`) completes the node's subscribers and releases its source, as in plain RxJS. This holds for all three pipes, `pipe`, `pipeValue` and `pipeError`: the operators of `pipeValue` and `pipeError` see only values or only errors, but completing ends the whole node, so its raw stream and everything derived from it (`value$`, `error$`, `pending$`, child nodes) complete. For example, `pipeError(take(1))` ends the node after its first error, values included (`tests/completingOperatorsInPipes.spec.ts`, and `tests/pipeLifetime.spec.ts` for releasing the source on destroy).
 - While the operators keep the node connected without subscribers, its events are still processed and recorded, so a loader can run with nobody looking; that is what holding context means.
 - The implementation keeps mutable bookkeeping per node (the Subject, the gate, the count of operators holding the feed, the last event) inside the operator, like the combine and factory code.
 
@@ -511,15 +519,56 @@ Costs:
 - A load in flight is cancelled one microtask after its last consumer leaves, not synchronously.
 - An entry holds one more value per key while nobody shows it, bounded by `cacheSize` like the entries themselves.
 
+## Stale mixes from synchronous sources
+
+A combination emits on every source change, like `combineLatest`. When several of its sources answer one change synchronously, they answer one after another, and the combination briefly pairs the new value of one with the old value of another; the correct value follows in the same call. Since 0.7.0 a synchronous result emits no loading ("Loading only for asynchronous work"), and since 0.8.0 a factory entry keeps its last value, so a cache hit is synchronous and common. Found:
+- two projections of one input (or two roots with `cacheKey` on one input) emit `p1|s2`, then `p1|s1`, on a switch back to cached key 1;
+- one source feeding several synchronous `pipeValue` branches, combined, emits `1100, 2100, 2200` for an input change from 1 to 2 (plain RxJS does the same, `tests/vanillaParity.spec.ts`);
+- `reload()` of a combination reloads its sources one after another, so a source that settles synchronously answers before the next one is reloaded (new `a` with old `b`);
+- `projectMany` with a repeated key and a streaming entry showed the new value next to the old one.
+
+Asynchronous sources are not affected: all of them are pending before any answers, and a pending source holds the combination, so with asynchronous sources the library emits fewer intermediate values than plain RxJS. A fresh combination is not affected either (it waits for every source), so switching lists in `projectMany` never mixes.
+
+The Angular signals RFC ([Sub-RFC 1](https://github.com/angular/angular/discussions/49684), section "RxJS is not glitch-free", read November 2026) calls this a glitch, "a calculation or reaction observes an intermediate, inconsistent state", and uses it as one of the reasons for pull-based signals; it also says that in asynchronous RxJS code glitches are not typically an issue. In signals a write only marks dependents dirty and values are computed when read, so a `computed` never sees two inputs; a push-based combination has no such read step.
+
+Considered (details, probes and measurements in [stale_mix.md](./contributing/research/stale_mix.md)):
+- **Loading before synchronous results again.** Does not help: the loading and the value come in the same call, before the second source has seen its input, so the mix stays and blinks are added.
+- **Deferring results by a task.** `pipe(debounceTime(0))` on a combination (a macrotask per combined layer), or synchronous results deferred by a microtask: removes the mix, but cached values are no longer available synchronously.
+- **An auxiliary channel announcing `dirty` from a second subscription to the input.** Removed the mix, but ran cold inputs twice (duplicate requests for an input such as `http.get(...)`) and depended on subscription order.
+- **Input trackers reporting start and done from the node's own input subscription.** No duplicate subscription, but a listener set per node and per input event: +12% memory, +39% creation time per subscribed combination.
+- **Version counters: each root counts its input events, a combination waits until sources on a shared input have caught up.** The lightest synchronous fix, but every root pays for it: +5% per factory entry, +9% for a combination whose sources follow different inputs, +28% for one whose sources share an input.
+
+### Decision:
+- Ignore synchronous stale mixes; keep synchronous results synchronous, with no mechanism against the mix in the core:
+  - **It does not affect rendered data.** The mix and the correct value come in the same synchronous call; the async pipe, `toSignal` and effects keep the latest value and read it later, and the browser paints after the task. On the path the library is built for, projecting backend data into the UI, a mix either does not happen (asynchronous data, held by a pending source) or is never rendered.
+  - **Fixing it costs memory and performance on every node.** The lightest fix tried adds 5% to 28% memory per node or combination, for a mix that lasts one call.
+  - **Where it matters, a little code mitigates it.** It matters for consumers that act on values as they are pushed: a request triggered from the combination, a stateful operator after it (`scan`), a combine function that throws on an inconsistent pair, side effects in `subscribe` or `tap`. There, compute derived parts in one `map` instead of combining branches of one source (`root.pipeValue(map((id) => id * 1000 + id * 100))` instead of combining `root.pipeValue(map((id) => id * 1000))` with `root.pipeValue(map((id) => id * 100))`), or tag values with their key and skip pairs that disagree:
+    ```typescript
+    combineStatefulObservables(
+      [
+        profiles.project(id$, { combine: (profile, id) => ({ id, profile }) }),
+        stats.project(id$, { combine: (stats, id) => ({ id, stats }) }),
+      ],
+      ([a, b]) => (a.id === b.id ? toVm(a.profile, b.stats) : null),
+    );
+    ```
+    Recorded in `tests/borderCases.spec.ts`, "two projections of one input, with both entries cached".
+- `projectMany` subscribes once per distinct key and maps values, errors and `reload({ path })` to positions, so a repeated key never shows two values (local, no cost for lists without repeats; `tests/projectMany.spec.ts`).
+- Revisit on real reports from push-path consumers. Next to try: a microtask only for combinations whose sources share an input (no cost elsewhere), or version counters with a hand-written combination and no counter on factory entries.
+
+## No public `active$` output stream
+
+Inactive is silent on `value$`, `pending$` and `error$`, so a view bound to them that is still mounted at logout keeps showing its last value. It matters only for a view that survives the logout: a logged-out screen usually has different templates, so the user-bound views are gone. Being silent is also what a temporary switch-off wants (`active` off while a token is renewed): the screen does not flicker or empty.
+
+Considered:
+- **A public `active$` stream next to `value$`, `pending$` and `error$`.** A view could bind to it directly (`@if (stream.active$ | async)`). One more stream on every node, and one more state to explain, for a case not met in practice yet.
+
+The view can already react: `subscribe({ active })` receives `active(false)` and `active(true)`, `raw$` filtered with `isInactive` gives the same signal, and the extended stateful block removes its content on `active(false)`.
+
+### Decision:
+- Postponed until a real case needs it; the mitigation belongs in the view that survives the logout ([border cases](./border_cases.md#inactive-is-silent-on-value-pending-and-error)).
+
 # To Be Determined
-
-## Stale mix after reloading a combination of synchronous sources
-
-`reload()` on a combined node reloads its sources one after another. A source that settles synchronously answers before the next one is reloaded, so `value$` briefly gets a mix of new and old values (e.g. new `a` + old `b`). Async sources are not affected: all of them are pending before any answers.
-
-This is specific to `reload()`, which reloads the sources one by one. When one input feeds several synchronous branches, the combination also emits an intermediate value (`statefulObservable(id$)` with two `pipeValue(map(...))` branches emitted `1100, 2100, 2200` for an input change from 1 to 2), but that is the contract of `combineLatest`, which emits on every source change, and plain RxJS does the same (`tests/vanillaParity.spec.ts`). It is not treated as a defect. The Angular signals RFC ([Sub-RFC 1](https://github.com/angular/angular/discussions/49684), section "RxJS is not glitch-free", read November 2026) calls this a glitch, "a calculation or reaction observes an intermediate, inconsistent state", shows it with a synchronous `combineLatest` example, and uses it as one of the reasons for pull-based signals; it also says that in asynchronous RxJS code glitches are not typically an issue. That is a requirement for template rendering, not a defect of `combineLatest`; for a push-based combination it is the expected behaviour. With asynchronous sources the library emits fewer intermediate values than plain RxJS, since a pending source holds the combination.
-
-Accepted for now: in practice there is no reason to reload a synchronous data source. Possible fix if needed: `pipe(debounceTime(0))` on the combined stream, which collapses the synchronous burst into its final state. Its cost: every combined emission becomes asynchronous, one macrotask per combined layer.
 
 ## A combination loads its other sources while one source is inactive
 
@@ -551,7 +600,16 @@ Considered:
     active: active$,
   });
   ```
-- To also prevent a re-fetch (the root is not wiped and does not reload when `active` goes `false` and back), gate it only on the first activation: `active: active$.pipe(filter(Boolean), startWith(false))`. `startWith(false)` keeps the root inactive until the first `true`; `filter(Boolean)` never lets a later `false` through.
+- To also prevent a re-fetch (the root is not wiped and does not reload when `active` goes `false` and back), gate it only on the first activation: `active: active$.pipe(filter(Boolean), distinctUntilChanged(), startWith(false))`. `startWith(false)` keeps the root inactive until the first `true`; `filter(Boolean)` never lets a later `false` through; `distinctUntilChanged()` drops the `true` of every later login, which would restart the root's loader (`active$.pipe(filter(Boolean), startWith(false))`, without it, loads the catalog again on the second login; `tests/borderCases.spec.ts`, "the mitigation: the public root gated by active too").
+- Cost of the mitigation (probe, Node 24, 10,000 roots, heap after GC divided by the count; a root without `active` is 6.2 KB idle, 12.7 KB subscribed):
+
+  | Catalog root | Memory, idle / subscribed | Catalog requests: logged out, login, logout, login |
+  | --- | --- | --- |
+  | no `active` (as is) | 6.2 KB / 12.7 KB | 1, 1, 1, 1 |
+  | the same `active` | 7.7 KB (+25%) / 16.7 KB (+31%) | 0, 1, 1, 2 (wiped at logout, loaded again after login) |
+  | first activation only | 8.9 KB (+45%) / 20.1 KB (+58%) | 0, 1, 1, 1 |
+
+  The cost applies only to the roots given the extra `active` (usually a few public roots in app-level combinations), a few KB each.
 
 ## Two more sentinels: `active` and `firstPending`
 
@@ -563,7 +621,7 @@ Proposal:
 - `active`: the stream is running, but nothing has been received on its input yet. Nothing is in flight. Emitted only if the input did not answer synchronously, like loading since 0.7.0.
 - `firstPending`: emitted instead of `pending` at the first run and after a re-activation, when there is no previous result to keep showing. An explicit signal for the UI: skeleton instead of spinner overlay.
 
-Open points, all in [the details](./sentinels-active-first-pending.md): `isLoading` stays true for `firstPending` (it is a refinement of pending), `isSuccess` must exclude both (it is a negative check, so an unlisted sentinel would be a value), the priority in a combination (`inactive`, `firstPending`, `pending`, `active`, `error`, value), serialization, names, and the cost for mixed library versions. The typeguard matrix is in the details.
+Open points, all in [the details](./contributing/sentinels-active-first-pending.md): `isLoading` stays true for `firstPending` (it is a refinement of pending), `isSuccess` must exclude both (it is a negative check, so an unlisted sentinel would be a value), the priority in a combination (`inactive`, `firstPending`, `pending`, `active`, `error`, value), serialization, names, and the cost for mixed library versions. The typeguard matrix is in the details.
 
 ### Decision:
 - TBD

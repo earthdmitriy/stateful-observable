@@ -65,6 +65,10 @@ function addItem<T>(arr: readonly T[], item: T): readonly T[] {
 ```
 
 
+## Memory
+
+- Follow [docs/contributing/memory_checklist.md](docs/contributing/memory_checklist.md) when a change adds a subscription, a cache, a timer or kept state: it lists the rules that keep nodes collectable, the tests that guard them, and how to measure memory reliably.
+
 ## Testing
 
 - **Unit tests** – Write tests for every exported function. The library uses Vitest (`npm run test`), with globals enabled, so `describe` and `it` need no import.

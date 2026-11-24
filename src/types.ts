@@ -463,31 +463,31 @@ export type StatefulObservableUtils<
    * and preserve strong typing across `pipeError` chains.
    */
   pipeError(): StatefulObservable<T, Error, Meta>;
-  pipeError<A>(op1: OperatorFunction<T, A>): StatefulObservable<T, A, Meta>;
+  pipeError<A>(op1: OperatorFunction<Error, A>): StatefulObservable<T, A, Meta>;
   pipeError<A, B>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
   ): StatefulObservable<T, B, Meta>;
   pipeError<A, B, C>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
     op3: OperatorFunction<B, C>,
   ): StatefulObservable<T, C, Meta>;
   pipeError<A, B, C, D>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
     op3: OperatorFunction<B, C>,
     op4: OperatorFunction<C, D>,
   ): StatefulObservable<T, D, Meta>;
   pipeError<A, B, C, D, E>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
     op3: OperatorFunction<B, C>,
     op4: OperatorFunction<C, D>,
     op5: OperatorFunction<D, E>,
   ): StatefulObservable<T, E, Meta>;
   pipeError<A, B, C, D, E, F>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
     op3: OperatorFunction<B, C>,
     op4: OperatorFunction<C, D>,
@@ -495,7 +495,7 @@ export type StatefulObservableUtils<
     op6: OperatorFunction<E, F>,
   ): StatefulObservable<T, F, Meta>;
   pipeError<A, B, C, D, E, F, G>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
     op3: OperatorFunction<B, C>,
     op4: OperatorFunction<C, D>,
@@ -504,7 +504,7 @@ export type StatefulObservableUtils<
     op7: OperatorFunction<F, G>,
   ): StatefulObservable<T, G, Meta>;
   pipeError<A, B, C, D, E, F, G, H>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
     op3: OperatorFunction<B, C>,
     op4: OperatorFunction<C, D>,
@@ -514,7 +514,7 @@ export type StatefulObservableUtils<
     op8: OperatorFunction<G, H>,
   ): StatefulObservable<T, H, Meta>;
   pipeError<A, B, C, D, E, F, G, H, I>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
     op3: OperatorFunction<B, C>,
     op4: OperatorFunction<C, D>,
@@ -525,7 +525,7 @@ export type StatefulObservableUtils<
     op9: OperatorFunction<H, I>,
   ): StatefulObservable<T, I, Meta>;
   pipeError<A, B, C, D, E, F, G, H, I>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
     op3: OperatorFunction<B, C>,
     op4: OperatorFunction<C, D>,
@@ -689,29 +689,29 @@ export type PipeErrorOperator = {
     op1: OperatorFunction<Error, A>,
   ): OperatorFunction<ResponseWithStatus<T, Error>, ResponseWithStatus<T, A>>;
   <T, Error, A, B>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
   ): OperatorFunction<ResponseWithStatus<T, Error>, ResponseWithStatus<T, B>>;
   <T, Error, A, B, C>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
     op3: OperatorFunction<B, C>,
   ): OperatorFunction<ResponseWithStatus<T, Error>, ResponseWithStatus<T, C>>;
   <T, Error, A, B, C, D>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
     op3: OperatorFunction<B, C>,
     op4: OperatorFunction<C, D>,
   ): OperatorFunction<ResponseWithStatus<T, Error>, ResponseWithStatus<T, D>>;
   <T, Error, A, B, C, D, E>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
     op3: OperatorFunction<B, C>,
     op4: OperatorFunction<C, D>,
     op5: OperatorFunction<D, E>,
   ): OperatorFunction<ResponseWithStatus<T, Error>, ResponseWithStatus<T, E>>;
   <T, Error, A, B, C, D, E, F>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
     op3: OperatorFunction<B, C>,
     op4: OperatorFunction<C, D>,
@@ -719,7 +719,7 @@ export type PipeErrorOperator = {
     op6: OperatorFunction<E, F>,
   ): OperatorFunction<ResponseWithStatus<T, Error>, ResponseWithStatus<T, F>>;
   <T, Error, A, B, C, D, E, F, G>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
     op3: OperatorFunction<B, C>,
     op4: OperatorFunction<C, D>,
@@ -728,7 +728,7 @@ export type PipeErrorOperator = {
     op7: OperatorFunction<F, G>,
   ): OperatorFunction<ResponseWithStatus<T, Error>, ResponseWithStatus<T, G>>;
   <T, Error, A, B, C, D, E, F, G, H>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
     op3: OperatorFunction<B, C>,
     op4: OperatorFunction<C, D>,
@@ -738,7 +738,7 @@ export type PipeErrorOperator = {
     op8: OperatorFunction<G, H>,
   ): OperatorFunction<ResponseWithStatus<T, Error>, ResponseWithStatus<T, H>>;
   <T, Error, A, B, C, D, E, F, G, H, I>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
     op3: OperatorFunction<B, C>,
     op4: OperatorFunction<C, D>,
@@ -749,7 +749,7 @@ export type PipeErrorOperator = {
     op9: OperatorFunction<H, I>,
   ): OperatorFunction<ResponseWithStatus<T, Error>, ResponseWithStatus<T, I>>;
   <T, Error, A, B, C, D, E, F, G, H, I>(
-    op1: OperatorFunction<T, A>,
+    op1: OperatorFunction<Error, A>,
     op2: OperatorFunction<A, B>,
     op3: OperatorFunction<B, C>,
     op4: OperatorFunction<C, D>,

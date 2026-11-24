@@ -6,11 +6,15 @@
   "types": "dist/index.d.ts",
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "docs/agents.md",
+    "docs/recipes",
+    "docs/border_cases.md",
+    "docs/api.md"
   ],
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json",
-    "tsup": "rm -rf dist && tsup && cp docs/recipes.md dist/",
+    "tsup": "rm -rf dist && tsup",
     "test": "vitest run",
     "test:watch": "vitest",
     "prettier": "prettier --log-level warn --write \"src/**/*.ts\"",

@@ -1,6 +1,6 @@
 # Proposal: `active` and `firstPending` sentinels
 
-Status: proposal, see "To Be Determined" in [ADR](./adr.md). Nothing here is implemented.
+Status: proposal, see "To Be Determined" in [ADR](../adr.md). Nothing here is implemented.
 
 ## Why
 

@@ -333,7 +333,7 @@ You don't need a global registry or query keys, and the caller doesn't need to k
 
 None of this needs plumbing per layer. In plain RxJS you can build the same thing, but you build it yourself: `{ data$, reload }` pairs from every layer, a combining helper with a rule, a reload method that knows every source. A stateful observable gives every node all of that.
 
-On top of the core, the library has a few tools for real-app problems: `active` to drop user data at logout, a result cache per input, and factories for lookups by id, with batching. [Part 2](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/articles/four-data-layers.md) shows them at work on a complex page. The [quality-of-life guide](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/QoL.md) describes them in detail.
+On top of the core, the library has a few tools for real-app problems: `active` to drop user data at logout, a result cache per input, and factories for lookups by id, with batching. [Part 2](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/articles/four-data-layers.md) shows them at work on a complex page. The [quality-of-life guide](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/recipes/README.md) describes them in detail.
 
 ## Why not signals, resources or a store?
 
@@ -364,7 +364,7 @@ So it runs in Node.js too. My other project, [langflower](https://github.com/ear
 
 ## Recipes for people and agents
 
-The library ships [recipes](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/recipes.md), a [quality-of-life guide](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/QoL.md) and [design decisions](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/adr.md), written for both people and AI agents: where a source lives, how to invalidate the cached values of a subtree (for example on logout), how to batch a lookup, how to refresh what a write changed, and why the library works the way it does. In a check on the page from part 2, an agent given the recipes built a slice of it (a session, a batched lookup per row, a polled section, a write that refreshes another view) and followed the intended pattern on every point, with no steering.
+The library ships [recipes](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/recipes/README.md), a [quality-of-life guide](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/recipes/README.md) and [design decisions](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/adr.md), written for both people and AI agents: where a source lives, how to invalidate the cached values of a subtree (for example on logout), how to batch a lookup, how to refresh what a write changed, and why the library works the way it does. In a check on the page from part 2, an agent given the recipes built a slice of it (a session, a batched lookup per row, a polled section, a write that refreshes another view) and followed the intended pattern on every point, with no steering.
 
 ## Try it
 
@@ -393,8 +393,7 @@ user$.subscribe({
 
 - Source and docs: [github.com/earthdmitriy/stateful-observable](https://github.com/earthdmitriy/stateful-observable)
 - npm: [@rx-evo/stateful-observable](https://www.npmjs.com/package/@rx-evo/stateful-observable)
-- Recipes: [docs/recipes.md](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/recipes.md)
-- Quality-of-life guide: [docs/QoL.md](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/QoL.md)
+- Recipes: [docs/recipes/](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/recipes/README.md)
 - Design decisions: [docs/adr.md](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/adr.md)
 
 **Does it hold up on a real page?** In [part 2](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/articles/four-data-layers.md), I build one busy page four ways (plain RxJS, Stateful Observable, Angular signals with resources, NgRx SignalStore), judge all of them with the same test suite, and count the code.

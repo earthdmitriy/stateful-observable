@@ -10,20 +10,28 @@ import {
   switchMap,
   tap,
 } from "rxjs";
-import { createCache, toCacheKey } from "./cache";
+import { createCache, noCache, toCacheKey } from "./cache";
+import type { RollingCache } from "./cache";
 import { fillStatefulObservable } from "./fillStatefulObservable";
 import {
   catchResponseError,
   loadingUnlessSync,
-  onFirstInactive,
+  onFirstInactiveWeak,
+  separateSessions,
 } from "./operators";
 import { inactiveEvent, serializeResponse } from "./response-container";
 import {
   ParamsWithInput,
   ParamsWithLoader,
+  ReloadOptions,
   StatefulObservable,
   StatefulObservableParams,
 } from "./types";
+
+// module level, so the idle watch does not close over a stream (see
+// `onFirstInactiveWeak`)
+const resetOwnedCache = (owner: { readonly reset: () => void }) =>
+  owner.reset();
 
 const expandInput = <Input, Response, Meta>(
   params: StatefulObservableParams<Input, Response, Meta>,
@@ -102,11 +110,30 @@ const expandInput = <Input, Response, Meta>(
  * )
  *
  * More examples:
- * @see https://github.com/earthdmitriy/stateful-observable/blob/main/docs/recipes.md
+ * @see https://github.com/earthdmitriy/stateful-observable/blob/main/docs/recipes/README.md
  */
 export const statefulObservable = <Input, Response = Input, Meta = undefined>(
   options: StatefulObservableParams<Input, Response, Meta>,
 ): StatefulObservable<Response, unknown, Meta> => {
+  const root = statefulRoot(options);
+  return fillStatefulObservable<Response, unknown, Meta>({
+    ...root,
+    index: -1, // will be incremented to 0 in fillStatefulObservable
+  });
+};
+
+/**
+ * Internal. The parts of a root node before it becomes a `StatefulObservable`:
+ * its raw stream, its reload and its meta list. `statefulObservable` turns
+ * them into a node; `statefulObservableFactory` builds its entries from them
+ * directly, so an entry is one node and not a node wrapped in another.
+ */
+export const statefulRoot = <Input, Response = Input, Meta = undefined>(
+  options: StatefulObservableParams<Input, Response, Meta>,
+  // internal: runs when the root goes inactive, before a session switch
+  // (`true` after `true`) restarts it; a factory entry drops its kept value here
+  onInactive?: () => void,
+) => {
   const expanded = expandInput(options);
   const {
     input,
@@ -120,12 +147,18 @@ export const statefulObservable = <Input, Response = Input, Meta = undefined>(
     log,
     refCount = true,
   } = expanded;
-  // without a `cacheKey` nothing is cached, so there is nothing to drop at logout
+  // without a `cacheKey` nothing is cached: no cache is created, and there is
+  // nothing to drop at logout
   const hasResultCache = expanded.cacheKey !== undefined;
 
   const source$ = input ?? of(true as Input);
-  const cache$ = new BehaviorSubject(createCache<Response>(cacheSize));
-  const resetCache = () => cache$.next(createCache<Response>(cacheSize));
+  // A new cache on `cache$` is also what re-runs the loader on `reload()`, so
+  // the subject stays even without a `cacheKey`; only the cache is skipped.
+  const emptyCache: RollingCache<Response> = noCache;
+  const newCache = (): RollingCache<Response> =>
+    hasResultCache ? createCache<Response>(cacheSize) : emptyCache;
+  const cache$ = new BehaviorSubject(newCache());
+  const resetCache = () => cache$.next(newCache());
 
   const makeObservableInput = (input: Input) =>
     loader ? loader(input) : of(input as unknown as Response);
@@ -172,14 +205,18 @@ export const statefulObservable = <Input, Response = Input, Meta = undefined>(
     idleWatch?.unsubscribe();
     idleWatch = undefined;
   };
+  // The watch holds the cache weakly: a stream that nobody keeps any more is
+  // collected with its cache, and its watch ends, instead of staying alive
+  // through `active$` until the next logout.
+  const cacheOwner = { reset: resetCache };
   const startIdleWatch = (active$: Observable<boolean>) => {
     stopIdleWatch();
     if (!hasResultCache) return;
-    idleWatch = onFirstInactive(active$, resetCache);
+    idleWatch = onFirstInactiveWeak(active$, cacheOwner, resetOwnedCache);
   };
 
   const raw = active
-    ? active.pipe(
+    ? separateSessions(active).pipe(
         switchMap((a) =>
           a
             ? valueOrError$
@@ -189,30 +226,24 @@ export const statefulObservable = <Input, Response = Input, Meta = undefined>(
               // trigger a reload.
               defer(() => {
                 resetCache();
+                onInactive?.();
                 return of(inactiveEvent());
               }),
         ),
         tap({
           subscribe: stopIdleWatch,
-          unsubscribe: () => startIdleWatch(active),
+          unsubscribe: () => startIdleWatch(separateSessions(active)),
         }),
       )
     : valueOrError$;
   const internalMeta = [{ errorSubscriptions: 0, refCount }];
 
-  return fillStatefulObservable<Response, unknown, Meta>({
-    raw,
-    name,
-    meta,
-    internalMeta,
-    log,
-    index: -1, // will be incremented to 0 in fillStatefulObservable
-    // `where` still set here means nothing on the way to this root matched, and
-    // a path left over goes deeper than the graph; `onlyFailed` is ignored by a
-    // root (its combined parent already checked)
-    reload: (options) => {
-      if (!options?.where && !options?.path?.length) resetCache();
-    },
-    refCount,
-  });
+  // `where` still set here means nothing on the way to this root matched, and
+  // a path left over goes deeper than the graph; `onlyFailed` is ignored by a
+  // root (its combined parent already checked)
+  const reload = (options?: ReloadOptions) => {
+    if (!options?.where && !options?.path?.length) resetCache();
+  };
+
+  return { raw, name, meta, internalMeta, log, reload, refCount };
 };

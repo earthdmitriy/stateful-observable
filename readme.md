@@ -1,547 +1,310 @@
 # Stateful Observable
 
-A TypeScript library that provides a stateful wrapper for RxJS observables, making it easier to handle loading state, errors, and data streams in a consistent way.
+A TypeScript library on top of RxJS: loading, errors and reloads for your data, handled by the stream instead of by you.
 
-> **Purity is the path of least resistance.**
+```typescript
+import { statefulObservable } from "@rx-evo/stateful-observable";
 
-## Installation
+const client$ = statefulObservable({
+  input: clientId$,
+  loader: (id: number) => api.getClient(id),
+  name: "client",
+});
+
+client$.value$;   // the client; the previous one stays on screen while the next loads
+client$.pending$; // true while a request runs
+client$.error$;   // the error, `false` after a value; the stream stays alive
+client$.reload(); // retry
+```
 
 ```bash
 npm install @rx-evo/stateful-observable
 ```
 
-## Key Features
+## What it solves for you
 
-- Wraps RxJS observables with loading, error, and success states
-- Provides true reactivity — works with an infinite number of events, projecting them correctly into `value`, `pending`, and `error` streams
-  - Stateful observables do not stop on errors (even without catchError).
-  - Errors are routed into the `error$` stream, while the main stream continues to receive and pipe other events.
-- Provides type-safe error handling
-- Supports value and error transformation through piping
-- Enables easy combination of multiple stateful observables
-- Dynamic source switching via `statefulConnection` — connect or disconnect a data source at runtime without rebuilding the pipe chain
-- Implements caching and retry functionality
-- Implements InteropObservable - can replace vanilla Observables anywhere
-- `ResponseDto` — serializable ResponseContainer for logs and network (`serializeResponse` / `deserializeResponse`)
+1. **Loading flags written by hand.** `tap(() => this.loading = true)`, a reset in every branch, a spinner that stays on when one path forgets it. Here `pending$` is derived from the request: nothing to set, nothing to forget.
+2. **A stream that dies on the first error.** In plain RxJS the next input does nothing until someone adds a `catchError`. Here an error is an event in `error$`, and the stream handles the next input as usual.
+3. **A table that empties on every filter change.** Here loading does not clear the value: the rows stay on screen under the spinner until the new answer arrives.
+4. **New data mixed with old.** Here a combination waits while any of its sources loads, so it never shows a new order with the previous order's customer.
+5. **An outdated response overwriting a newer one.** Here a new input cancels the request in flight, and a late result is dropped.
+6. **Chained and combined requests wired by hand.** Here each one is a single declaration, and loading, errors and retry flow through every layer.
+7. **A retry button that has to know every source.** Here `reload()` on the final handle reaches everything behind it, or only what failed.
+8. **A new contract to learn.** Here the value, the loading state and the error are plain observables, and a node works wherever RxJS expects an observable.
 
-## Usage
+### No dead streams on errors
+
+Narrow and report an error once, at the source. The narrowed type is kept through later pipes and combinations:
 
 ```typescript
-import { statefulObservable } from "@rx-evo/stateful-observable";
-
-// Wrap a source observable with statefulObservable
-const clientId$ = statefulObservable(form.valueChanges);
-
-// Add transformation
-const client$ = clientId$.pipeValue(switchMap((id) => fetchClient(id)));
-
-// Add more transformations
-const entity$ = client$.pipeValue(
-  switchMap(({ relatedEntityId }) => fetchAnotherEntity(relatedEntityId)),
+const user$ = statefulObservable({
+  input: userId$,
+  loader: (id: number) => api.getUser(id),
+  name: "user",
+}).pipeError(
+  map((error): UserError => (isNotFound(error) ? "not-found" : "unavailable")),
+  tap((error) => reportError("user", error)), // e.g. Sentry, once per error
 );
 
-// Another stream
-const bucket$ = clientId$.pipeValue(switchMap((id) => fetchClientBucket(id)));
-
-// Every stream is shared; `refCount: false` keeps it without subscribers
-const products$ = statefulObservable({
-  loader: () => fetchProducts(),
-  refCount: false,
-});
-
-// Combine stateful observables into a single derived stream
-const processedBucket$ = combineStatefulObservables(
-  [bucket$, inject(productCatalog)],
-  ([bucket, products]) => prepareBucket(bucket, products),
-).pipeError(
-  // Use a separate pipe for error processing
-  map(typeguard),
-);
-
-// Create a view slot early, connect a source when the context is known
-const userView$ = statefulConnection<User>({ name: "userView" });
-const userDisplay$ = userView$.pipeValue(map((u) => u.displayName));
-
-userView$.connect(userStore.get(userId));
-// or a vanilla observable:
-userView$.connect(http.get<User>(`/users/${userId}`));
-// switch context:
-userView$.connect(userStore.get(otherId));
-// disconnect (emits inactive):
-userView$.disconnect();
-
-// Full notation
-const datastream = statefulObservable({
-  input: form.valueChanges,
-  loader: (value) => api.fetch(value),
-  cacheKey: (input) => [input],
-  cacheSize: 10,
-  name: "myDataStream",
-});
-
-// Transform values with pipeValue
-const transformedData = datastream.pipeValue(map(processResponse));
-
-// Handle errors in separate stream
-datastream.error$.subscribe((error) => {
-  console.error("An error occurred:", error);
-});
-
-// Track loading state
-datastream.pending$.subscribe((isLoading) => {
-  console.log("Loading:", isLoading);
-});
-
-// All together
-datastream.subscribe({
-  pending: isLoading => console.info("Loading:", isLoading),
-  next: value => console.log("Value:", value),
-  error: error => console.error("Error:", error),
-  complete: () => console.log("Completed"),
-})
-
-// Manually trigger reload
-datastream.reload();
+user$.error$; // Observable<UserError | false>
 ```
 
-Any of the streams above can be materialized in a template using the following pattern:
+An error that nobody reads is logged with the node's name, so a failure is never silent by default. Retries are manual by design, so a struggling server does not get extra load; for automatic ones, RxJS `retry({ count, delay })` works inside the loader.
+
+### No wiped tables, no stale mixes
+
+**Data stays on screen while it reloads.** The current rows, or the current error, stay until the answer arrives, and the template decides what to show meanwhile.
+
+This matters most for tables and lists with filters, sorting and pagination: the layout does not jump, and the scroll position stays.
+
+**A combination never pairs new data with old.** Load an entity by id, then its related entity, and show them together. When the id changes, plain `combineLatest` pairs the new entity with the old related data, and that pair stays on screen for as long as the second request runs.
+
+With the id going from 1 to 2:
+
+| | Emitted |
+| --- | --- |
+| `combineLatest` | `1/10`, **`2/10`**, `2/20` |
+| `combineStatefulObservables` | `1/10`, loading, `2/20` |
+
+A source that is still loading holds the combination, so with requests as sources a pair that never existed is not emitted.
+
+### No special cases for chained requests
+
+A request that needs the result of another, data combined from several sources, combinations of combinations: each is one declaration. Here is a request by foreign key, shown together with its parent:
+
+```typescript
+const order$ = statefulObservable({
+  input: orderId$,
+  loader: (id: number) => api.getOrder(id),
+  name: "order",
+});
+
+const customer$ = order$.pipeValue(
+  switchMap((order) => api.getCustomer(order.customerId)), // by the order's foreign key
+);
+
+const view$ = combineStatefulObservables(
+  [order$, customer$],
+  ([order, customer]) => ({ order, customer }),
+);
+
+view$.pending$; // true from the moment orderId$ changes until both answers arrive
+view$.error$;   // [orderError | false, customerError | false]: which request failed
+view$.reload({ onlyFailed: true }); // refetch only what failed
+```
+
+When `orderId$` changes, `customer$` is pending at once, not only when the new order arrives. If the customer request fails, the order stays on screen, and the retry sends only the customer request.
+
+### No new contract
+
+Everything that works with plain RxJS works here too:
+
+- `value$`, `pending$` and `error$` are ordinary observables. Loading and errors travel in their own streams, so `value$` is a plain `Observable<T>` with no wrapper to unpack.
+- A node itself is an RxJS interop observable: the `async` pipe, `toSignal`, `firstValueFrom` and RxJS operators accept it as it is.
+- Values and errors are transformed with ordinary RxJS operators (`map`, `switchMap`, `scan`, `debounceTime`); see [How it works](#how-it-works).
+
+## Your dataflow as a graph
+
+Every node carries its own state, so an app's dataflow becomes a graph: requests and inputs at the roots, pipes and combinations in between, views at the leaves. The example above, with an app-wide catalog added:
+
+```text
+  orderId$
+     │
+   order$ ──────► customer$            products$  (app-wide)
+     │  customerId     │                    │
+     ├──── view$ ◄─────┘                    │
+     │       │                              │
+     └───────┼────────── basket$ ◄──────────┘
+             │              │
+       order panel     basket panel
+```
+
+What that shape gives you:
+
+- **Read-only handles.** A handle can be read and reloaded, nothing else, and `reload()` only reads the source again. The only code that changes what the graph holds is the code that feeds its roots: a click pushed into a `Subject`, a form's `valueChanges`, `active`. In a store, anyone with a reference can dispatch an action or call a setter; here the writers are few and visible.
+- **Traceability.** A node's declaration is the only place its data comes from. Go to definition on `basket$` leads to `order$` and `products$`, and down to the requests; no `set` or `patch` elsewhere in the app has to be searched for. At runtime the same structure shows: a combination's name is made of its sources' names (`[order, products]`).
+- **Progressive loading.** Each panel renders as soon as its own sources answer, instead of one spinner for the whole page.
+- **Graceful degradation.** A failure blocks only the nodes that depend on it. If `products$` fails, the basket panel shows the error and the order panel still renders.
+- **Partial recovery.** One `reload()` on any node recovers everything behind it, narrowed if needed to what failed, to a named part or to a source by position. The caller needs no references to the sources and no reload subjects threaded through the code.
+- **Invalidation, then lazy repopulation.** One `active` switch on the roots that hold user data clears everything derived from them.
+  - When it emits `false`, values, derived values, combinations and result caches go inactive. Subscribers stay subscribed, and a late subscriber gets no replay of the previous user's data.
+  - When it emits `true`, nothing is fetched eagerly: only the parts that are subscribed, now or later, load again.
+  - Logout is the usual case; switching the tenant or pausing while a token renews work the same way. In practice, you no longer need to reload the browser tab to get rid of the previous user's data.
+
+  Where plain RxJS falls short here (`shareReplay`, `refCount`, `share` with `takeUntil`): [QoL: Active and inactive state](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/recipes/02_robustness.md#active-and-inactive-state-active).
+- **Purity by default.** The graph is pure derivations, with no side effects inside. Side effects stay at the edges (a `subscribe` that navigates after a save, error reporting in `pipeError`), where each one is a visible choice.
+
+> **Purity is the path of least resistance.**
+
+## Built-in request optimization
+
+Fewer requests without code for it, at every layer of the graph:
+
+- **One request per source**, shared by every subscriber: binding the value, the spinner and the error in a template does not send three requests.
+- **Lazy:** nothing is requested until something subscribes, so a collapsed section loads when it is opened.
+- **Cancelled when not needed:** a request in flight is cancelled when the last consumer leaves.
+- **Result cache per input** (`cacheKey`): switching back to an id already loaded sends no request.
+- **One stream per id** (`statefulObservableFactory`): a table of 100 rows that refer to 5 customers sends 5 requests, and a row that comes back is served from the kept value without one.
+- **Batching** (`statefulObservableBatchFactory`): the ids requested together go to the backend in one call.
+- **Lists of ids** (`projectMany`): when the list changes, an id that stays keeps its load in flight, so it is never requested twice.
+
+Query caches (TanStack Query, RTK Query) optimize individual queries: a request that depends on another one, and data combined from several queries, are left to code around them. Here every optimization above works at any depth, and every node has the same shape (`value$`, `pending$`, `error$`, `reload()`), whether it is a root request, a derived request or a combination of combinations.
+
+Also included:
+
+- **`statefulConnection`:** a stream declared before its source is known, wired at runtime with `connect(source)`.
+- **`ResponseDto`:** a serializable form of the events for logs and the network (`serializeResponse` / `deserializeResponse`).
+
+Details and examples: [Request optimization](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/recipes/03_request_optimization.md) and [Connection and DTO](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/recipes/05_connection_and_dto.md) recipes.
+
+## A small API with a lot behind it
+
+The public contract is small and simple on purpose: a few functions, and on every node `value$`, `pending$`, `error$`, `reload()` and three pipes (`pipe`, `pipeValue`, `pipeError`). Compared to plain RxJS, in most cases you only create a `statefulObservable` at each root and write `pipeValue` where you would write `pipe`. Behind it is a lot of condensed experience: how loading, errors and values are ordered through pipes and combinations, how outdated results are dropped, how lifetimes follow subscribers, how invalidation travels through the graph. That is what a few utility functions cannot replace.
+
+- **Validated.** Over 800 unit tests, including a suite that checks behaviour against plain RxJS and a test for each [border case](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/border_cases.md). The [Architecture Decision Records](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/adr.md) explain why the library works the way it does and which alternatives were considered, and research notes such as [stale mixes in combinations](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/contributing/research/stale_mix.md) keep the probes and prototypes behind a decision.
+- **Measured.** Memory and creation time are measured per node: about 6 KB and 10 µs for a root, 8 KB for a factory entry ([Memory](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/memory.md)). Every functional improvement is weighed against that cost, and some were declined because of it: the lightest prototype against stale mixes from synchronous sources added 5% to 28% memory to every node, so it was not taken into the core.
+
+## See it on a real page
+
+**[Try it live](https://earthdmitriy.github.io/rx-evo/contest/idea):** the same page built four ways, each against a simulated API that counts the requests per endpoint, with a slow, fast or manual API speed. Switch any endpoint off to see how each page degrades.
+
+The page is a shop's support console from the [rx-evo contest](https://github.com/earthdmitriy/rx-evo/blob/master/docs/contest/README.md), with joined services, batched endpoints, polling, writes that refresh other sections and a clean logout. All four entries are judged by one suite of 102 page and 104 browser tests (correct data, robustness, efficiency). In the November 2026 run:
+
+| | Vanilla RxJS | statefulObservable | Signals / resources | NgRx SignalStore |
+| --- | --- | --- | --- | --- |
+| Page tests failed (of 102) | 0 | 0 | 14 | 6 |
+| Extra code (caches, batching, status mapping, lifetime), lines | 595 | 189 | 351 | 416 |
+| Whole data layer, lines | 1668 | 301 | 773 | 618 |
+
+The line counts cover business logic only (written in services or components). Not included, because every entry has them with minimal differences (counted on the current statefulObservable entry):
+
+- 313 lines: data access layer (API clients)
+- 883 lines: shared views
+- 976 lines: the entry's section components
+- 2,006 lines: templates (1,558 in the shared views, 448 in the entry's components)
+- 1,315 lines: simulated backend
+
+The failed tests all belong to stage 3, efficiency. Signals and SignalStore are not based on RxJS and have no built-in reference counting, which RxJS has in the form of subscriptions. Passing those tests would mean borrowing it from RxJS, so the entry would no longer be a pure signals solution, or writing it by hand, which adds lines of code. So they were left failing.
+
+The entries, the [results](https://github.com/earthdmitriy/rx-evo/blob/master/docs/contest/results/criteria.md) and how each entry was [steered](https://github.com/earthdmitriy/rx-evo/blob/master/docs/contest/steering.md) are public. The full comparison is in [Comparing approaches](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/compare.md).
+
+## Quick start
+
+Starting from the `client$` stream at the top of this page.
+
+**1. Bind it.** In an Angular template, bind the data and the states separately:
 
 ```html
-<div [class.withSpinner]="client$.pending$ | async">
+<div [class.loading]="client$.pending$ | async">
   @if (client$.error$ | async; as error) {
-    <app-generic-error text="Failed to load"></app-generic-error>
+    <app-generic-error [error]="error" (retry)="client$.reload()"></app-generic-error>
   } @else {
-    <app-data-widget [displayData]="client$ | async"></app-data-widget>
+    <app-client [client]="client$.value$ | async"></app-client>
   }
 </div>
 ```
 
-With statefulObservable you can create, chain, and combine data streams, and pick `error$` and `pending$` streams anywhere in your app.
-No more `tap(() => loading$.next(true))` boilerplate.
-No more dead observables after an error — statefulObservable will handle the next input change as usual, even if a pipe previously produced an error.
-
-## More recipes
-
-See https://github.com/earthdmitriy/stateful-observable/blob/main/docs/recipes.md
-
-## Articles
-
-- [Stateful Observable: loading, errors and combined data in RxJS without the boilerplate](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/articles/stateful-observable.md): what the library solves and how, from the first `tap(() => this.loading = true)` to a dataflow graph you can recover from any node
-- [Same page, four data layers: RxJS vs Stateful Observable vs Signals vs NgRx SignalStore](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/articles/four-data-layers.md): one complex page built four ways and judged by the same test suite
-
-## API Reference
-
-### `statefulObservable(options)`
-
-Creates a new stateful observable wrapper.
-
-#### Options
-
-- `input`: Source observable providing input values
-- `loader`: (Optional) Function to transform input values
-- `mapOperator`: (Optional) Custom operator for mapping values (defaults to switchMap)
-- `cacheKey`: Method mapping input to key identifying the query
-- `cacheSize`: Cache size. Defaults to 42. Cache uses an LRU-like strategy
-- `name`: (Optional) Debug name used in error messages and `log`
-- `log`: (Optional) Called for each event with a `ResponseDto` (and `{ input }` on the root)
-- `meta`: (Optional) Arbitrary metadata attached to the observable instance, accessible via `.meta`
-
-#### Returns
-
-Returns a `StatefulObservable` object with the following properties:
-
-- `raw$`: The raw observable containing all states (loading, error, success)
-- `value$`: Observable that emits only successful values
-- `error$`: Observable that emits only error states
-- `pending$`: Observable that emits boolean loading states: `true` while a change was started and has no result yet
-- `reload(options?)`: Function to trigger a manual reload; `{ onlyFailed, where, path }` narrow it to failed, matching or positioned sources (see below)
-- `pipe(...)`: Method to apply operators to the raw observable
-- `pipeValue(...)`: Method to transform successful values
-- `pipeError(...)`: Method to transform error states
-- `with(options)`: Returns a new `StatefulObservable` with updated name and/or meta
-
-Loading is emitted only for work that does not finish synchronously. A synchronous result (an input-only node, a loader returning `of(...)`, a cache hit) comes without a loading event. A pipe whose operators do not finish synchronously (a request inside `pipeValue`, a `delay`) emits its own loading.
-
-Operators inside `pipe`, `pipeValue` and `pipeError` behave as in plain RxJS, with a few guarantees on top:
-
-- they run as one pipeline per node, so operators that keep state across values work (`scan`, `distinctUntilChanged`, `startWith`), the operator decides about concurrency (`switchMap` switches, `mergeMap` runs every value), and operators that hold context decide how long the node stays connected (`shareReplay(1)` keeps it);
-- an error thrown inside becomes an error event, and the stream keeps processing later values (operator state restarts after the error);
-- a result that arrives after a newer loading or error event has passed is outdated and dropped;
-- `inactive` cancels work in flight and resets operator state;
-- an operator that completes the stream (`takeUntilDestroyed()`, `takeUntil`, `take`, `first`) completes the subscribers and releases the source, so `stream.pipe(takeUntilDestroyed()).subscribe(...)` cleans up on destroy;
-- a value dropped by an operator (`filter`, `distinctUntilChanged`) leaves the node pending: a change was started and has no result. To start nothing at all, apply such operators to the input instead.
-
-A root does not complete when its input does: it lives as long as the application, is deactivated with `active` rather than ended, and stays ready for `reload()`. Only leaves in disposable components and services end, for example with `takeUntilDestroyed()`. So operators that act on completion (`reduce`, `last`, `toArray`, `count`) do not emit when applied directly to the live stream; inside a higher-order operator they work as usual, because the inner stream completes (`switchMap((id) => api.page(id).pipe(toArray()))`). A timer applied to the live stream runs until its leaf ends; see the [ADR](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/adr.md#roots-do-not-complete).
-
-## Error Handling
-
-The library provides comprehensive error handling through the `ResponseError` type:
+Without a framework, one `subscribe` takes an observer with extra callbacks for every state:
 
 ```typescript
-// Handle errors with pipeError
-const datastream = statefulObservable({
-  input: source$,
-}).pipeError(map((error) => `Processed error: ${error}`));
-
-// Access error states
-datastream.error$.subscribe((error) => {
-  // Handle error
+client$.subscribe({
+  next: (client) => render(client),
+  pending: (loading) => showSpinner(loading),
+  error: (error) => showError(error), // an event: later values keep coming
+  active: (active) => active || clearView(), // false while inactive, e.g. after logout
 });
 ```
 
-## Metadata
+Or subscribe to `value$`, `pending$` and `error$` one by one.
 
-Attach arbitrary metadata to a stateful observable for debugging, logging, or framework integration:
+**2. Derive and combine.** Load what depends on it, and combine it with app-wide data:
 
 ```typescript
-const stream = statefulObservable({
-  input: source$,
-  meta: { feature: "user-profile", role: "admin" },
+import { switchMap } from "rxjs";
+import { combineStatefulObservables, statefulObservable } from "@rx-evo/stateful-observable";
+
+const orders$ = client$.pipeValue(switchMap((client) => api.getOrders(client.id)));
+
+const products$ = statefulObservable({
+  loader: () => api.getProducts(),
+  name: "products",
+  refCount: false, // app-lifetime data: kept without subscribers
 });
 
-console.log(stream.meta); // { feature: "user-profile", role: "admin" }
-```
-
-Metadata is preserved through `pipeValue`, `pipeError`, and `pipe` chains:
-
-```typescript
-const derived = stream.pipeValue(map(transform));
-derived.meta; // same reference as stream.meta
-```
-
-### `.with(options)`
-
-Returns a new `StatefulObservable` with updated name and/or meta. The original instance is not modified.
-
-```typescript
-// rename only
-const renamed = stream.with({ name: "userStream" });
-
-// change meta only
-const withNewMeta = stream.with({ meta: { feature: "other" } });
-
-// change both
-const updated = stream.with({ name: "newName", meta: { feature: "other" } });
-```
-
-When only `name` is provided, the original meta is preserved. When `meta` is provided, it replaces the previous value.
-
-### Utilities
-
-#### `combineStatefulObservables()`
-
-Combines multiple stateful observables into a single one.
-
-```typescript
-const combined = combineStatefulObservables(
-  // tuple
-  [datastream1, datastream2], // [StatefulObservable<T1,E1>,StatefulObservable<T2,E2>]
-  // types are being inherited from sources
-  // [T1, T2]
-  ([value1, value2]) => ({ value1, value2 }),
+const clientBasket$ = combineStatefulObservables(
+  [orders$, products$],
+  ([orders, products]) => prepareBasket(orders, products),
 );
 ```
 
-It is aware of the error type:
+**3. Share by id.** A factory keeps one stream per key, shared by every consumer of that key:
 
 ```typescript
-const combined = combineStatefulObservables(
-  [datastream1, datastream2], // [StatefulObservable<T1,E1>,StatefulObservable<T2,E2>]
-).pipeError(
-  // type is inherited from source tuple
-  // [E1 | false, E2 | false]
-  map(([e1, e2]) => mapError(e1, e2)),
-);
+import { statefulObservableFactory } from "@rx-evo/stateful-observable";
+
+const customerById = statefulObservableFactory({
+  loader: (id: number) => api.getCustomer(id),
+  active: loggedIn$, // drops cached user data at logout
+});
+
+const customer$ = customerById.get(42);              // the same stream for every get(42)
+const selected$ = customerById.project(selectedId$); // follows a changing id
+const customers$ = customerById.projectMany(ids$);   // a list of ids, combined
 ```
 
-`reload()` on a combined node calls `reload()` on every source (through nested combined nodes and pipes). `reload(options?)` narrows that down:
+## How it works
 
-```typescript
-combined.reload(); // reload all sources
-combined.reload({ onlyFailed: true }); // only the sources that are currently failed
-combined.reload({ where: ({ meta }) => isProducts(meta) }); // only the matching part
-combined.reload({ onlyFailed: true, where: ({ name }) => name === "catalog" }); // both
-combined.reload({ path: [0, 1] }); // by position: source 0, then its source 1
+Every node has one `raw$` stream. It carries the values and three markers: loading, error and inactive. The markers are `Symbol.for` sentinels, so type guards work even when several copies of the package are bundled. `value$`, `pending$` and `error$` are `raw$` split with those type guards:
+
+```text
+input$ ─► loader ─► pipeValue(op) ─► pipeValue(op) ─► raw$
+                                                        │
+                        ┌───────────────────────────────┼─────────────────┐
+                        ▼                               ▼                 ▼
+                     value$                          error$            pending$
+                  values only               the error; false after   true while
+                                                the next value         loading
 ```
 
-With `onlyFailed` a failed source is reloaded, a source that is itself a combined node recurses into its own failed sources, and loading, inactive or healthy sources are not refetched (so with no failed source nothing is refetched). A plain `statefulObservable` root ignores `onlyFailed` and reloads. The node knows the sources' latest state only while it has subscribers; if there is no such information (never subscribed, or the last subscriber left so `refCount` reset the stream) it falls back to reloading all sources.
+| Event in `raw$` | `value$` | `error$` | `pending$` |
+| --- | --- | --- | --- |
+| loading | nothing | nothing | `true` |
+| value | the value | `false` | `false` |
+| error | nothing | the error | `false` |
+| inactive | nothing | nothing | nothing |
 
-With `where`, every node on the way from the handle to the roots is checked against its own `name` and `meta` (including meta set with `.with()`). A match reloads that node's whole subtree; a root with no match on its way is not reloaded. The search covers only the graph behind the handle you call it on, so the caller needs no references to the sources. `meta` is `unknown` in the predicate, because sources carry different meta types; narrow it with a type guard.
+"Nothing" is what keeps the view stable: a consumer still has what it received last, so data stays on screen while the next request runs.
 
-The selector does not have to be a string literal: take it from the derived stream itself, so renaming it cannot break the retry.
+`pipeValue` and `pipeError` run your operators on values only, or on errors only; the markers go past them. So any ordinary RxJS operator works as it is, with no special operators to learn, and an error thrown inside becomes an error event instead of ending the stream.
 
-```typescript
-const productsTag = { area: "products" };
+The full reference, with every option and guarantee, is in [API reference and internals](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/api.md).
 
-const catalog$ = allProducts$
-  .pipeValue(map(toCatalog))
-  .with({ name: "catalog", meta: productsTag });
+## Documentation
 
-const basket$ = combineStatefulObservables(
-  [bucket$, catalog$],
-  ([bucket, catalog]) => prepareBasket(bucket, catalog),
-);
+The library works with RxJS, not instead of it: use it for request-shaped data (loading, combining and recovering data from the backend), and plain RxJS for composing events (debounce, merges, sequences, time windows).
 
-// retry only the catalog part of the basket
-basket$.reload({ where: ({ name }) => name === catalog$.name });
-// or by meta: compared by identity, so no type guard is needed
-basket$.reload({ where: ({ meta }) => meta === catalog$.meta });
-```
+Shipped with the package (in `node_modules/@rx-evo/stateful-observable/docs/`) and on GitHub:
 
-`path` addresses a source by position instead, which needs no names at all. Only combinations count as hops; pipes and `.with()` are passed through. The positions are the same as in the nested `error$` tuple, so a per-source error view already has the path of the failed source:
+- [Guide for agents](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/agents.md): a short entry point for coding agents (and people) writing application code: mental model, which API for which job, rules, common mistakes.
+- [Recipes](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/recipes/README.md): application patterns with code, by topic: baseline, robustness, request optimization, writes and live data, connection and DTO.
+- [Border cases](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/border_cases.md): patterns that work differently than in plain RxJS, with the form to use and a test for each.
 
-```typescript
-// [[bucket, catalog], user]: error$ emits [[false, catalogError], false]
-const page$ = combineStatefulObservables([basket$, user$], ([basket, user]) => ({ basket, user }));
+- [API reference and internals](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/api.md): every option, return value and guarantee.
 
-page$.reload({ path: [0, 1] }); // catalog only
-page$.reload({ path: [0], onlyFailed: true }); // failed sources of the basket
-```
+On GitHub:
 
-`path` is followed first, then `onlyFailed` and `where` apply inside the part it reaches. An index out of range, or a path deeper than the graph, reloads nothing. A hard-coded path depends on the order of sources, so prefer `where` with a name unless the path comes from `error$`. See the [ADR](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/adr.md#selective-reload-of-a-derived-graph).
-
-#### `statefulConnection(options?)`
-
-Creates a relay `StatefulObservable` that can be wired to a source at runtime.
-
-```typescript
-const slot = statefulConnection<User, ApiError>({ name: "userView" });
-
-slot.connect(statefulSource);
-slot.connect(http.get<User>("/users/1")); // vanilla ObservableInput also works
-slot.disconnect(); // emits inactive
-```
-
-Options:
-
-- `name`: Optional debug name (default: `"connection"`)
-- `refCount`: Optional refCount for the internal relay (default: `true`)
-- `meta`: Optional metadata attached to the connection, accessible via `.meta`
-
-Returns `StatefulConnection<T, E>` — a `StatefulObservable` plus:
-
-- `connect(source)` — `StatefulObservable<T, E>` or `ObservableInput<T>`
-  - stateful source: forwards `raw$` events (loading, error, value, inactive)
-  - vanilla source: emits loading, then values; errors via `catchResponseError`
-- `disconnect()` — unsubscribes and emits inactive
-
-Before the first `connect` and after `disconnect`, the connection is inactive (same semantics as `active: false`). `connect` and `disconnect` exist only on the root instance; piped derivatives receive relayed events from the root.
-
-`reload()` is a no-op on connections.
-
-#### `serializeResponse()` / `deserializeResponse()`
-
-`ResponseWithStatus` uses `Symbol.for` sentinels, so it is stable across bundled copies of the package but is not JSON-safe.
-
-`ResponseDto` is the serializable ResponseContainer:
-
-```typescript
-type ResponseDto<T, E = unknown> =
-  | { value: T }
-  | { pending: true }
-  | { inactive: true }
-  | { error: E };
-```
-
-Success is always `{ value }`, so user data such as `{ pending: true }` cannot collide with a loading sentinel.
-
-```typescript
-import {
-  serializeResponse,
-  deserializeResponse,
-} from "@rx-evo/stateful-observable";
-
-const dto = serializeResponse(rawEvent);
-const json = JSON.stringify(dto);
-const restored = deserializeResponse(JSON.parse(json));
-```
-
-The optional `log` callback receives this same `ResponseDto` shape (plus `{ input }` on the root node), including pending and inactive events.
-
-## State Management Example
-
-```typescript
-class UserService {
-  // mimic formValue
-  private userInput = new BehaviorSubject<number>(1);
-
-  users = statefulObservable({
-    input: this.userInput,
-    loader: (id: number) => this.fetchUser(id),
-  }).pipeValue(map((user) => transformUser(user)));
-
-  setUserId(id: number) {
-    this.userInput.next(id);
-  }
-
-  private fetchUser(id: number): Observable<User> {
-    return this.http.get(`/api/users/${id}`);
-  }
-}
-```
-
-## Under the hood
-
-### Response Types
-
-At the heart of a StatefulObservable is the `raw` data stream.
-
-```typescript
-type ResponseLoading = {
-  state: typeof loadingSymbol;
-};
-
-type ResponseInactive = {
-  state: typeof inactiveSymbol;
-};
-
-type ResponseError<E = unknown> = {
-  state: typeof errorSymbol;
-  error: E;
-};
-
-type ResponseWithStatus<T, E = unknown> =
-  | ResponseInactive
-  | ResponseLoading
-  | ResponseError<E>
-  | T;
-
-const stream: StatefulObservable<User, UserErrors> = create();
-
-const rawStream: Observable<ResponseWithStatus<User, UserErrors>> =
-  stream.raw$;
-```
-
-Sentinel symbols are registered with `Symbol.for("@rx-evo/stateful-observable/...")`, so type guards work even when several copies of the package are bundled. For logs and the network, convert to `ResponseDto` with `serializeResponse`.
-
-By default every node caches its `raw` stream with `shareReplay({ bufferSize: 1, refCount: true })`: subscribers share one request, and the stream is released when the last one leaves. Pass `refCount: false` to keep it without subscribers (chained nodes inherit it):
-
-```typescript
-const user$ = statefulObservable({ loader: () => fetchUser(), refCount: false });
-```
-
-Operators passed to `.pipe(...)` decide how long they keep the node: when the last subscriber leaves, the node stays connected for as long as the operators hold on to it. `.pipe(shareReplay(1))` keeps it alive and replays to the next subscriber, `map` lets go at once, and `share({ resetOnRefCountZero: () => timer(5000) })` lets go five seconds later. A returning subscriber gets the latest state (a newer loading or error wins over a buffered value). `refCount: false` keeps a node alive without any operator. For time-based policies, wrap the loader's observable or drive `reload()` (see [compare.md](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/compare.md), "Caching strategies compose with RxJS").
-
-Only the last value is cached.
-
-Using typeguards, the `raw` stream is split into three separate streams to simplify state consumption:
-
-```typescript
-const value = raw.pipe(filter(isSuccess));
-const error = raw.pipe(
-  filter(isError),
-  map((e) => e.error),
-);
-const pending = raw.pipe(map(isLoading));
-```
-
-Angular template example:
-
-```html
-<div [class.loading]="statefulObservable.pending$ | async">
-  @if (clientData.error$ | async; as error) {
-  <app-generic-error
-    [error]="error"
-    (reload)="statefulObservable.reload()"
-  ></app-generic-error>
-  } @else {
-  <app-client-info
-    [displayData]="statefulObservable.value$ | async"
-  ></app-client-info>
-  }
-</div>
-```
-
-```markdown
-              ┌──────────────┐                             ┌───────────┐
-     ┌────────│ Loading:true │─────────────────┐        ┌──│ loading$  │
-     │        └──────────────┘                 │        │  └───────────┘
-┌──────────┐  ┌────────────┐ok┌─────────────┐ok│────────│  ┌───────────┐
-│  Source  │──│ Processing │──│ Processing  │──│  raw$  │──│ value$    │
-└──────────┘  └────────────┘  └─────────────┘  │────────│  └───────────┘
-                    │                │         │        │  ┌───────────┐
-                    │ fail           │ fail    │        └──│ error$    │
-                ┌────────┐       ┌────────┐    │           └───────────┘
-                │  Error │       │ Error  │────│                        
-                └────────┘       └────────┘    │                        
-                    └──────────────────────────┘                                         
-```
-
-And here is where the magic happens. As you remember, only the last value is cached in the raw stream.
-
-Let's imagine it is a 'loading' event.
-Template will get:
-
-- Loading: true
-- Value: empty
-- Error: empty
-
-Only spinner or skeleton will be shown.
-
-What if it contain 'value' event?
-Template will get:
-
-- Loading: false
-- Value: data
-- Error: empty
-
-Template will render data.
-
-What's with 'error' event?
-Template will get:
-
-- Loading: false
-- Value: empty
-- Error: error
-
-Template will render error.
-
-Therefore any subscriber will receive the correct value at any time.
-
-Moreover, on reload (or when new input arrives) the `raw` stream emits a new `loading` event. That replaces the previous value in the current StatefulObservable instance and in any derived observables created via `pipeValue` or `pipeError`.
-The data (or error) is retained until a new data (or error) event appears. This behavior helps prevent unnecessary layout shifts.
-
-## How does this compare to pure RxJS?
-
-For a side-by-side comparison with vanilla RxJS, Angular signals and resources, and NgRx, including where each one is the better choice, see https://github.com/earthdmitriy/stateful-observable/blob/main/docs/compare.md
-
-Stateful Observables are a purposeful abstraction built on top of RxJS.
-
-- Origin: They were created to solve the repetitive boilerplate of handling loading, error, and data states in a large Angular application.
-
-- Purpose: They encapsulate common patterns so you don't have to rebuild them repeatedly.
-
-- Relationship: They are designed to work with RxJS, not replace it. We recommend using this library for standard state management (~80% of cases) and pure RxJS for the remaining complex scenarios.
-
-## How is this different from a global state manager (like NgRx, Akita, etc.)?
-
-Our approach is founded on a key principle: global state creates more problems than it solves.
-
-- Problem with Global State: It leads to tight coupling across your app, making it fragile and hard to debug. Tracing the source of data becomes difficult.
-
-- Our Solution: Atomic, feature-specific states. By keeping state granular and co-located, you always know exactly where your data comes from, resulting in more transparent and predictable code.
-
-## Why [XXX] / I want [YYY]?
-
-Check Architecture Decision Records https://github.com/earthdmitriy/stateful-observable/blob/main/docs/adr.md
-You might find answers here.
-
-Or create new issue https://github.com/earthdmitriy/stateful-observable/issues
+- [Comparing approaches](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/compare.md): vanilla RxJS, Angular signals and resources, NgRx, and where each one is the better choice.
+- [Memory](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/memory.md): what a node costs, what is kept on purpose, and a checklist to avoid leaks in applications.
+- [Architecture Decision Records](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/adr.md): why the library works the way it does. For anything missing, [open an issue](https://github.com/earthdmitriy/stateful-observable/issues).
+- Articles: [Stateful Observable: loading, errors and combined data in RxJS without the boilerplate](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/articles/stateful-observable.md), and [Same page, four data layers: RxJS vs Stateful Observable vs Signals vs NgRx SignalStore](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/articles/four-data-layers.md).
 
 ## Changelog
 
-0.8.0
-- factory: `project(input$)` follows an input stream and shows, for each emitted value, the same entry `get(value)` returns, so projections and `get` of one key share one request and `reload()` reaches all of them
-- factory: `projectMany(ids$)` follows a stream of id lists and shows their entries combined (`Response[]` in input order); an id that stays in the list keeps its load in flight; optional `key` projects lists of records and `combine(responses, items)` computes the value from the list the responses were loaded for
-- factory: an entry keeps a value that has loaded and serves it to a consumer that comes back without a request, while a load still in flight is cancelled when its last consumer leaves (`refCount` now only decides whether the loader stays connected)
-- `statefulObservableBatchFactory({ loader, idOf })`: the same consumer API as the factory, but ids requested within `batchTime` go to the backend in one loader call
-- fix: `active: false` clears the result cache also when the stream has no subscribers at that moment, so a cached result of the previous user is never served after relogin. Affects only streams with `cacheKey` (rare for shared user data) and `refCount: true`
-
-0.7.0
-- `reload({ onlyFailed, where, path })`: reload only the failed sources, the part of the graph whose name or meta matches, or a source by position
-- cache keys are encoded as JSON: no more collisions between `1` and `"1"` or between different object inputs; key parts must be JSON-serializable
-- factory: consumers are counted, so `reset(false)` and `cacheSize` eviction never drop or duplicate a stream that is in use; no longer `@experimental`
-- fixes: `reset(true)` completes subscribers, `active: false` clears the result cache, falsy results are served from the cache, a `null` result no longer crashes the stream, a synchronous throw in a loader or `cacheKey` no longer ends the stream
+0.8.1
+- less memory per node, no API change: a factory entry is one node instead of two (about 35% less memory and a third less time to create), and a root without `cacheKey` creates no result cache
+- a repeated `active: true` (a user switch without a logout) drops the previous user's cached data, as a logout does
+- fixes in factory eviction, `active` cleanup, `pipeError` typing and `projectMany` with repeated keys
+- docs: the readme is rewritten, the API reference moved to `docs/api.md`, and the recipes and the QoL guide are merged into `docs/recipes/` by topic; a guide for agents; all of them and the border cases ship with the package in `docs/`
 
 Full history: [docs/changelist.md](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/changelist.md)
 

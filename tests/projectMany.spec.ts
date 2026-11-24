@@ -63,6 +63,47 @@ describe("statefulObservableFactory.projectMany", () => {
     subscription.unsubscribe();
   });
 
+  it("shows a new value of a repeated key at every position at once", () => {
+    const feeds = new Map<string, Subject<string>>();
+    const factory = statefulObservableFactory({
+      loader: (id: string) => {
+        const feed = new BehaviorSubject(`${id}1`);
+        feeds.set(id, feed);
+        return feed;
+      },
+    });
+
+    const values: string[][] = [];
+    const subscription = factory
+      .projectMany(of(["a", "b", "a"]))
+      .subscribe((v) => values.push(v));
+    feeds.get("a")?.next("a2");
+
+    expect(values).toEqual([
+      ["a1", "b1", "a1"],
+      ["a2", "b1", "a2"],
+    ]);
+    subscription.unsubscribe();
+  });
+
+  it("fails per position and reloads by position with a repeated key", () => {
+    const { requests, loader, settle, fail } = controlledLoader();
+    const factory = statefulObservableFactory({ loader });
+    const stream = factory.projectMany(of(["a", "b", "a"]));
+
+    const errors: unknown[] = [];
+    const errorSubscription = stream.error$.subscribe((e) => errors.push(e));
+    fail("a", "boom");
+    settle("b");
+    expect(errors).toEqual([["boom", false, "boom"]]);
+
+    stream.reload({ path: [1] });
+    expect(requests).toEqual(["a", "b", "b"]);
+    stream.reload({ path: [2] });
+    expect(requests).toEqual(["a", "b", "b", "a"]);
+    errorSubscription.unsubscribe();
+  });
+
   it("shares entries with get", () => {
     const { requests, loader, settle } = controlledLoader();
     const factory = statefulObservableFactory({ loader });

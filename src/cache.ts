@@ -8,6 +8,11 @@ export type RollingCache<TValue> = {
   get(key: string): TValue | null;
   getAll(): TValue[];
   reset(filter?: (value: TValue) => boolean): void;
+  /**
+   * Evicts the oldest evictable entries until the cache is within its
+   * capacity, for when entries become evictable later than they were set.
+   */
+  trim(): void;
 };
 
 export type CreateCache<TValue> = (
@@ -33,6 +38,18 @@ export const encodeCacheKey = (parts: readonly unknown[]): string =>
 export const toCacheKey = (parts: readonly unknown[]): string | null =>
   parts.length === 0 ? null : encodeCacheKey(parts);
 
+// A cache that stores nothing, shared by every root without a `cacheKey`: such
+// a root never looks a key up, so a real cache would only cost memory.
+const missed: CacheLookup<never> = { hit: false };
+export const noCache: RollingCache<never> = {
+  set: () => undefined,
+  lookup: () => missed,
+  get: () => null,
+  getAll: () => [],
+  reset: () => undefined,
+  trim: () => undefined,
+};
+
 // rolling cache using Map insertion order: least recently used first.
 // `onRemove` is called for every value that leaves the cache (eviction,
 // `reset`, or replacement by a different value under the same key), so the
@@ -46,6 +63,28 @@ export const createCache = <TValue>(
   // values are boxed so that a stored `undefined` is not mistaken for a miss
   const map = new Map<string, { readonly value: TValue }>();
 
+  // The oldest entry that may go, other than `keep`; stops at the first one.
+  const oldestEvictable = (keep: string | undefined) => {
+    for (const [candidateKey, candidate] of map) {
+      if (candidateKey !== keep && canEvict(candidate.value)) {
+        return { key: candidateKey, value: candidate.value };
+      }
+    }
+    return undefined;
+  };
+
+  // Evicts the oldest evictable entries until within capacity. When nothing
+  // may go, the cache stays past its capacity until entries become evictable
+  // and `trim` (or the next `set`) runs again.
+  const evictOverCapacity = (keep: string | undefined) => {
+    while (map.size > capacity) {
+      const victim = oldestEvictable(keep);
+      if (!victim) break;
+      map.delete(victim.key);
+      onRemove(victim.value);
+    }
+  };
+
   const set = (key: string, value: TValue) => {
     if (capacity === 0) return;
     // If key exists, remove it so re-inserting moves it to the newest position
@@ -53,20 +92,11 @@ export const createCache = <TValue>(
     if (previous) map.delete(key);
     map.set(key, { value });
     if (previous && previous.value !== value) onRemove(previous.value);
-
-    // Evict the oldest evictable entries until within capacity. The entry just
-    // set is never evicted; when nothing else may go, the cache grows past its
-    // capacity until entries become evictable again.
-    while (map.size > capacity) {
-      const victim = Array.from(map.entries()).find(
-        ([candidateKey, candidate]) =>
-          candidateKey !== key && canEvict(candidate.value),
-      );
-      if (!victim) break;
-      map.delete(victim[0]);
-      onRemove(victim[1].value);
-    }
+    // the entry just set is never evicted
+    evictOverCapacity(key);
   };
+
+  const trim = () => evictOverCapacity(undefined);
 
   const lookup = (key: string): CacheLookup<TValue> => {
     const entry = map.get(key);
@@ -95,5 +125,5 @@ export const createCache = <TValue>(
     return Array.from(map.values(), (entry) => entry.value);
   };
 
-  return { set, lookup, get, getAll, reset };
+  return { set, lookup, get, getAll, reset, trim };
 };

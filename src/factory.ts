@@ -1,5 +1,6 @@
 import {
   identity,
+  map,
   merge,
   Observable,
   ObservableInput,
@@ -11,20 +12,28 @@ import {
 } from "rxjs";
 import { createCache, encodeCacheKey } from "./cache";
 import { combineStatefulObservables } from "./combineStatefulObservables";
-import { isMetaInfoList } from "./errorWatcher";
 import { fillStatefulObservable } from "./fillStatefulObservable";
 import { keepSettled } from "./keepSettled";
-import { onFirstInactive, switchOverlapping } from "./operators";
+import {
+  onFirstInactiveWeak,
+  separateSessions,
+  switchOverlapping,
+} from "./operators";
 import { projection } from "./projection";
-import { metaSymbol } from "./response-container";
-import { statefulObservable } from "./statefulObservable";
+import { statefulRoot } from "./statefulObservable";
 import type {
   ProjectCombine,
   ProjectManyCombine,
+  ReloadOptions,
   StatefulObservable,
   StatefulObservableFactory,
   TmapOperator,
 } from "./types";
+
+// module level, so the logout watch does not close over a factory (see
+// `onFirstInactiveWeak`)
+const forgetOwnedEntries = (owner: { readonly forgetAll: () => void }) =>
+  owner.forgetAll();
 
 /**
  * Factory to create and reuse stateful observables with internal caching.
@@ -135,6 +144,10 @@ export const statefulObservableFactory = <Input, Response>(params: {
     (entry) => !entry.hasSubscribers() && !entry.isFresh(),
     (entry) => entry.dispose(),
   );
+  // Entries become evictable later than they are set (a new entry is fresh for
+  // one tick, an entry in use has consumers), so the cache is trimmed again
+  // then, instead of waiting for the next new key.
+  const trimCache = () => cache.trim();
   const complete$ = new Subject<void>();
   const refCount = params.refCount ?? true;
   const keyOf = params.cacheKey ?? ((x: Input) => [x]);
@@ -154,12 +167,20 @@ export const statefulObservableFactory = <Input, Response>(params: {
   // first `active: false`, also when no entry is subscribed (then the entries
   // do not see `active`). One watch for the whole factory, held only while
   // some entry may keep a value; it ends on the first `false`.
+  // The watch holds the entries weakly: a factory that nobody keeps any more is
+  // collected with its kept values, and its watch ends, instead of staying
+  // alive through `active$` until the next logout.
   let logoutWatch: Subscription | undefined;
+  const entriesOwner = {
+    forgetAll: () => cache.getAll().forEach((entry) => entry.forget()),
+  };
   const watchInactivity = () => {
     if (!params.active || (logoutWatch && !logoutWatch.closed)) return;
-    logoutWatch = onFirstInactive(params.active, () => {
-      cache.getAll().forEach((entry) => entry.forget());
-    });
+    logoutWatch = onFirstInactiveWeak(
+      separateSessions(params.active),
+      entriesOwner,
+      forgetOwnedEntries,
+    );
   };
 
   const get = (input: Input): StatefulObservable<Response> => {
@@ -174,61 +195,63 @@ export const statefulObservableFactory = <Input, Response>(params: {
     // A completed load is kept and served to the next subscriber; a load in
     // flight is cancelled when the last subscriber leaves.
     const { loader, forget } = keepSettled(params.loader, watchInactivity);
-    const base = statefulObservable<Input, Response>({
-      // one value, never completes
-      input: new Observable<Input>((subscriber) => subscriber.next(input)),
-      loader,
-      mapOperator: params.mapOperator,
-      name,
-      active: params.active,
-      refCount: true,
-    });
-    // With `refCount: false` the exposed node stays connected after its
-    // consumers leave, so it is ended when the entry leaves the cache, and a
-    // reference to it kept elsewhere cannot connect it again (the subject
-    // replays). With `refCount: true` it disconnects on its own and may
-    // connect again, so nothing needs ending.
+    // The entry is one node built from the root's parts, not a root node
+    // wrapped in another: the root's raw stream is not shared on its own, so
+    // the entry's `refCount` decides when the loader and `active` are released.
+    const root = statefulRoot<Input, Response>(
+      {
+        // one value, never completes
+        input: new Observable<Input>((subscriber) => subscriber.next(input)),
+        loader,
+        mapOperator: params.mapOperator,
+        name,
+        active: params.active,
+        refCount,
+      },
+      // The entry drops its kept value itself when it goes inactive: a session
+      // switch (`true` after `true`) is `false` and `true` in one call, and the
+      // entry must not serve the previous user's value to the `true`, which it
+      // would if only the factory's watch, subscribed later, dropped it.
+      forget,
+    );
+    // With `refCount: false` the node stays connected after its consumers
+    // leave, so it is ended when the entry leaves the cache, and a reference to
+    // it kept elsewhere cannot connect it again (the subject replays). With
+    // `refCount: true` it disconnects on its own and may connect again, so
+    // nothing needs ending.
     const removed$ = new ReplaySubject<void>(1);
     // as a root does: only a reload that reaches this entry drops its value
     const reload: StatefulObservable<Response>["reload"] = (options) => {
       if (!options?.where && !options?.path?.length) forget();
-      base.reload(options);
+      root.reload(options);
     };
-    const baseMeta = base[metaSymbol];
-    const internalMeta = isMetaInfoList(baseMeta)
-      ? baseMeta
-      : [{ errorSubscriptions: 0, refCount }];
-    // The list is shared with the base, which reads it for error logging, so
-    // it is kept and only told the factory's `refCount` (read by
-    // `combineStatefulObservables`). Nothing has seen the list yet.
-    internalMeta.forEach((info) => {
-      info.refCount = refCount;
-    });
     // End the raw stream when the factory is force-reset or the entry leaves the
     // cache. This has to be done on the raw stream: a `takeUntil` passed to
     // `.pipe(...)` only ends the operator pipeline, which does not complete the
-    // node's consumers.
-    //
-    // The base always releases its source when its last subscriber leaves; the
-    // factory's `refCount` applies to the exposed node only. So ending the
-    // exposed node's source here also unsubscribes the loader and `active`.
-    // With a kept base (`refCount: false` there too) nothing could release them.
+    // node's consumers. Ending it also unsubscribes the loader and `active`.
     const stream = fillStatefulObservable<Response, unknown>({
-      raw: base.raw$.pipe(takeUntil(merge(complete$, removed$))),
-      name: base.name,
-      meta: base.meta,
-      internalMeta,
-      index: base.index,
+      raw: root.raw.pipe(takeUntil(merge(complete$, removed$))),
+      name: root.name,
+      meta: root.meta,
+      internalMeta: root.internalMeta,
+      index: -1, // will be incremented to 0 in fillStatefulObservable
       reload,
       refCount,
       trackConsumers: {
         onSubscribe: () => consumers++,
-        onEnd: () => consumers--,
+        onEnd: () => {
+          consumers--;
+          // the entry may be evictable now; a microtask later, so a consumer
+          // that subscribes again in the same tick keeps it
+          if (consumers === 0) queueMicrotask(trimCache);
+        },
       },
     });
     let fresh = true;
     queueMicrotask(() => {
       fresh = false;
+      // entries set within one tick could not evict each other while fresh
+      trimCache();
     });
     cache.set(key, {
       stream,
@@ -291,12 +314,44 @@ export const statefulObservableFactory = <Input, Response>(params: {
         signatureOf(() => items.map((item) => keyOf(select(item)))),
       open: (items, watch) => {
         if (items.length === 0) return { value: [] };
-        const entries = items.map((item) => get(select(item)));
+        // one source per key: an entry shown at several positions is
+        // subscribed once, so its new value reaches every position at once
+        // (two subscriptions would get it one after another, and the list
+        // would briefly show the new value next to the old one)
+        const keys = items.map((item) => encodeCacheKey(keyOf(select(item))));
+        const firstIndexes = keys.flatMap((key, i) =>
+          keys.indexOf(key) === i ? [i] : [],
+        );
+        const positions = keys.map((key) =>
+          firstIndexes.findIndex((i) => keys[i] === key),
+        );
+        const entries = firstIndexes.map((i) => get(select(items[i])));
         // before combining: the combination reads the entries' meta lists
         const unwatch = entries.map((entry) => watch(entry));
+        const release = () => unwatch.forEach((remove) => remove());
+        const combined = combineStatefulObservables(
+          entries,
+          (results) => results,
+        );
+        if (entries.length === items.length)
+          return { source: combined, release };
+        const byPosition = combined
+          .pipeValue(map((results) => positions.map((p) => results[p])))
+          .pipeError(map((errors) => positions.map((p) => errors[p])));
         return {
-          source: combineStatefulObservables(entries, (results) => results),
-          release: () => unwatch.forEach((remove) => remove()),
+          source: {
+            ...byPosition,
+            // `path` counts positions in the list; the combination counts keys
+            reload: (options?: ReloadOptions) => {
+              const [head, ...tail] = options?.path ?? [];
+              byPosition.reload(
+                head === undefined
+                  ? options
+                  : { ...options, path: [positions[head] ?? -1, ...tail] },
+              );
+            },
+          },
+          release,
         };
       },
       combine: options?.combine,

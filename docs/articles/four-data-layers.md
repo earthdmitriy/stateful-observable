@@ -129,7 +129,7 @@ When `loggedIn$` emits `false`, an `inactive` event goes along every edge: reque
 
 ## Recipes for people and agents
 
-The library ships [recipes](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/recipes.md) and a [quality-of-life guide](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/QoL.md), written for both people and AI agents: where a source lives, how to invalidate the cached values of a subtree (for example on logout), how to batch a lookup, how to refresh what a write changed. In a later check, an agent given the recipes built a slice of the same page (a session, a batched lookup per row, a polled section, a write that refreshes another view) and followed the intended pattern on every point, with no steering.
+The library ships [recipes](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/recipes/README.md) and a [quality-of-life guide](https://github.com/earthdmitriy/stateful-observable/blob/main/docs/recipes/README.md), written for both people and AI agents: where a source lives, how to invalidate the cached values of a subtree (for example on logout), how to batch a lookup, how to refresh what a write changed. In a later check, an agent given the recipes built a slice of the same page (a session, a batched lookup per row, a polled section, a write that refreshes another view) and followed the intended pattern on every point, with no steering.
 
 ## More
 
